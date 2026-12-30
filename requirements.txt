@@ -1,0 +1,2 @@
+# Optional telemetry only. Core and GUI use Python standard library.
+psutil>=5.9,<8

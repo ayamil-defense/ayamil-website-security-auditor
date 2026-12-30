@@ -1,0 +1,24 @@
+name: Defensive review QA
+on: [push,pull_request]
+permissions:
+  contents: read
+jobs:
+  unit:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.11','3.13']
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python }}
+    - run: python -m unittest discover -s tests -p "test_*.py" -v
+    - run: python -m auditor --json report.json --html report.html
+    - run: python -m auditor --compare report.json report.json
+    - if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb python3-tk
+        xvfb-run -a python -m tests.gui_smoke
