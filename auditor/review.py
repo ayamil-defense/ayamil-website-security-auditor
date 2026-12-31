@@ -15,6 +15,7 @@ LIMITS = (
     "No hidden routes, directory or port enumeration, exploit attempts, credential searches or form submissions.",
     "No browser execution, third-party requests, source-map downloads, external script retrieval or active CORS probes.",
     "Only sampled public HTML responses were inspected. No exposure observed is not a guarantee of security.",
+    "Markup checks use a limited static parser, not browser-equivalent HTML validation or execution.",
     "Configuration indicators have context-dependent false positives. Confirm applicability with the website maintainer.",
 )
 @dataclass(frozen=True)
@@ -25,6 +26,44 @@ class Finding:
     confidence: str
     evidence: str
     recommendation: str
+
+def decode_markup(page: Page) -> str:
+    """Decode bounded HTML without silently replacing undecodable bytes.
+
+    Unknown, conflicting or malformed declarations are coverage failures, not
+    evidence that markup indicators are absent. Never expose a charset value.
+    """
+    aliases={
+        "utf-8":"utf-8-sig", "utf8":"utf-8-sig",
+        "us-ascii":"ascii", "ascii":"ascii",
+        "windows-1252":"cp1252", "cp1252":"cp1252",
+        "iso-8859-1":"cp1252", "latin1":"cp1252",
+    }
+    encodings=set()
+    for value in page.values("Content-Type"):
+        # HTTP parameter labels are case insensitive. Don't infer arbitrary codecs.
+        for part in value.split(";")[1:]:
+            key, sep, raw=part.strip().partition("=")
+            if key.strip().lower()!="charset":
+                continue
+            token=raw.strip()
+            if token.startswith(('"',"'")):
+                if len(token)<2 or token[-1]!=token[0]:
+                    raise ValueError("Unsupported markup encoding.")
+                token=token[1:-1]
+            codec=aliases.get(token.lower()) if sep else None
+            if codec is None:
+                raise ValueError("Unsupported markup encoding.")
+            encodings.add(codec)
+    if len(encodings)>1:
+        raise ValueError("Conflicting markup encodings.")
+    encoding=next(iter(encodings),"utf-8-sig")
+    if page.body.startswith(b"\xef\xbb\xbf") and encoding!="utf-8-sig":
+        raise ValueError("Conflicting markup encoding and byte-order marker.")
+    decoded=page.body.decode(encoding,errors="strict")
+    if "\x00" in decoded:
+        raise ValueError("Unsupported markup code units.")
+    return decoded
 
 class Markup(HTMLParser):
     def __init__(self):
@@ -49,10 +88,12 @@ class Markup(HTMLParser):
         self.inline_handler=0
         self.base=""
         self.buffer=""
-    def parse(self, body: bytes, base: str):
+    def parse(self, text: str, base: str):
         self.base=base
-        self.feed(body.decode("utf-8",errors="replace"))
+        self.feed(text)
         self.close()
+        if self.inline_script or self.cdata_elem is not None or self.rawdata:
+            raise ValueError("Incomplete markup parser input.")
         return self
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -113,10 +154,10 @@ def audit(page: Page, pid: str) -> tuple[list[Finding],list[str]]:
         return rows,[]
     mark=Markup()
     try:
-        mark.parse(page.body,page.url)
+        mark.parse(decode_markup(page),page.url)
     except (ValueError,UnicodeError):
-        add("Markup coverage","Not verified","Markup could not be completely interpreted.","Review the owner-provided document locally.")
-        mark=Markup()
+        add("Markup coverage","Not verified","Markup could not be completely decoded or interpreted; header evidence is retained.","Review the document encoding and markup locally.")
+        mark=None
     add("Redirect handling","Observed",f"{page.redirects} same-origin redirect(s) followed; other origins not visited.","Verify intended canonical navigation and redirect policy.")
     if page.tls_version:
         add("TLS","Observed" if page.tls_version in ("TLSv1.2","TLSv1.3") else "Review","Verified HTTPS connection; protocol "+page.tls_version if page.tls_version in ("TLSv1.2","TLSv1.3") else "Connection metadata needs review.","Keep certificate chain valid and use current TLS settings.")
@@ -173,6 +214,15 @@ def audit(page: Page, pid: str) -> tuple[list[Finding],list[str]]:
     if exists("Server") or exists("X-Powered-By"):
         add("Public technology metadata","Review","Server/ framework indicator header observed; exact value suppressed.","Review whether public version disclosures are necessary.","Medium")
     else: add("Public technology metadata","Observed","No selected technology indicator headers.","Retain minimal public metadata.")
+    if mark is None:
+        for label in ("Mixed content references","Form destinations","Third-party script integrity",
+                      "Iframe restrictions","Public source-map indicators","Service worker indicators",
+                      "Cross-window messaging","Client configuration indicators"):
+            if label=="Public source-map indicators" and (exists("SourceMap") or exists("X-SourceMap")):
+                add(label,"Review","Source-map header indicator observed; markup not verified; location omitted.","Review whether publication is intended.","Medium")
+            else:
+                add(label,"Not verified","Markup interpretation incomplete; indicator presence or absence is unknown.","Review the complete document locally.","High")
+        return rows,[]
     add("Mixed content references","Review" if mark.http else "Observed",f"{mark.http} insecure resource reference indicator(s).","Use HTTPS resources; verify actual browser behavior.","Medium")
     add("Form destinations","Review" if mark.external_forms or mark.insecure_forms else "Observed",f"{mark.forms} form(s); {mark.external_forms} cross-origin, {mark.insecure_forms} insecure destination indicators. No submissions.","Confirm destinations are intentional and HTTPS.","Medium")
     add("Third-party script integrity","Review" if mark.external_no_sri else "Observed",f"{mark.external_scripts} remote script references; {mark.external_no_sri} without integrity attribute.","Review dependency trust and integrity where the asset is immutable.","Medium")
@@ -234,10 +284,13 @@ def run_review(url: str="", *, authorized=False, demo=True, stop=None, progress=
             check()
             rows,links=audit(page,pid)
             findings.extend(rows)
-            pages.append({"id":pid,"http_status":page.status,"body_bytes":len(page.body),"sha256":page.digest if page.complete else None,"complete":page.complete,"timestamp":page.timestamp})
-            signatures.append(tuple(bool(page.values(x)) for x in ("Content-Security-Policy","Strict-Transport-Security","X-Content-Type-Options","Referrer-Policy")))
+            markup_complete=(page.complete and page.status==200 and not any(
+                f.check=="Markup coverage" and f.state=="Not verified" for f in rows))
+            pages.append({"id":pid,"http_status":page.status,"body_bytes":len(page.body),"sha256":page.digest if page.complete else None,"complete":page.complete,"markup_complete":markup_complete,"timestamp":page.timestamp})
+            if page.complete and page.status==200:
+                signatures.append(tuple(bool(page.values(x)) for x in ("Content-Security-Policy","Strict-Transport-Security","X-Content-Type-Options","Referrer-Policy")))
             progress(f"{pid}: {len(rows)} checks recorded; evidence redacted.")
-            if not demo and len(pages)==1 and page.complete and page.status==200:
+            if not demo and len(pages)==1 and markup_complete:
                 # Only ordinary hrefs explicitly observed in first public page; no discovery or probing.
                 for href in links:
                     if len(todo)>=MAX_PAGES-1: break
@@ -247,7 +300,7 @@ def run_review(url: str="", *, authorized=False, demo=True, stop=None, progress=
         if len(signatures)>1:
             diff=len(set(signatures))>1
             findings.append(Finding("Sample","Cross-page consistency","Review" if diff else "Observed","Selected header-presence patterns differ." if diff else "Selected header-presence patterns match.","Confirm response-specific policy differences are intentional.","Medium"))
-        if any(p.get("status")=="omitted" or not p.get("complete") or p.get("http_status")!=200 for p in pages):
+        if any(p.get("status")=="omitted" or not p.get("complete") or p.get("http_status")!=200 or not p.get("markup_complete") for p in pages):
             status="partial"
     except Cancelled:
         status="cancelled";progress("Review cancelled. Partial evidence retained only.")

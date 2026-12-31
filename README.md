@@ -1,5 +1,5 @@
 # Ayamil Website Security Auditor
-**AYAMIL DEFENSE / LOCAL WEBSITE POSTURE CONSOLE**
+**AYAMIL DEFENSE / LOCAL WEBSITE POSTURE CONSOLE** · v1.0.1
 
 A native Python desktop application for repeatable, evidence-led review of **your own or explicitly authorized public HTTPS site**. The V7-inspired four-pane interface brings the live event console, reviewed checks, command panel, remediation and coverage together with optional real CPU/RAM telemetry.
 
@@ -21,7 +21,7 @@ On Linux, install your distribution's Tkinter package if it is unavailable. On W
 
 ## Native Windows GUI screenshots
 
-Captured from the working application using the built-in synthetic fixture, not a mockup. No real website was scanned.
+Captured from the v1.0.0 working application using the built-in synthetic fixture, not a mockup. v1.0.1 retains the same interface and normal fixture counts. No real website was scanned.
 
 ![Ready console](docs/screenshots/console-ready.png)
 
@@ -46,8 +46,9 @@ Captured from the working application using the built-in synthetic fixture, not 
 - Only a specific owner-authorized public DNS hostname over HTTPS port 443; no URL credentials, query parameters, fragments, IP literals, private/reserved DNS addresses, or action/authentication/admin-style paths.
 - DNS answers are validated and pinned to a public address; TLS hostname and certificate verification remain enabled. No proxy, cookies, browser execution or external-origin navigation.
 - Only ordinary GET for the supplied public document, at most two directly observed same-origin informational page links from the first document, and at most two same-origin redirects per request. No path guessing, hidden route discovery, asset fetching, form submission, active CORS probes, payloads or exploitation.
-- At most three documents/five requests, 512 KiB per document, 25 seconds overall, conservative serial pacing. Partial/failed/cancelled coverage is labeled.
+- At most three documents/five requests, 512 KiB per document, 25 seconds overall, conservative serial pacing. Partial/failed/cancelled coverage is labeled. Transport-complete and markup-complete evidence are recorded separately in JSON/HTML reports.
 - No HTML/JS body, secret values, raw cookie data, arbitrary route names, source-map links, version header values, or private response content is exported. Reports are local and contain redacted summaries. No third-party requests or uploads.
+- Markup is decoded strictly with a small supported HTTP charset set (UTF-8, ASCII and common Western single-byte declarations). Undecodable, conflicting or unsupported encodings and parser failures are marked unverified, not interpreted as absence of an indicator. Header evidence is retained; follow-up links are not selected from incomplete markup. This is a limited static interpretation, not browser-equivalent HTML validation.
 - Client-side metadata is only an indicator; actual sensitive data exposure, backend source, authenticated controls, dependency exploitation and runtime behavior are not verified.
 
 **No exposure observed** is limited to explicitly checked sampled evidence. It does not mean a site is fully secure.
@@ -67,6 +68,14 @@ python -m unittest discover -s tests -p "test_*.py" -v
 python -m tests.gui_smoke
 ```
 Unit tests and native GUI smoke tests use only synthetic fixtures or mocked readers, never real third-party websites. CI covers Windows and Linux with Python 3.11/3.13; GUI smoke runs on Linux virtual display.
+
+## Changelog
+
+### v1.0.1
+
+- Distinguish transport completeness from markup interpretation completeness.
+- Never emit false negative markup observations after decoding or parser failure; retain qualified header evidence and suppress follow-up links.
+- Report incomplete markup as partial coverage; complete synthetic reviews and report comparison remain compatible.
 
 ## Maintainer references
 

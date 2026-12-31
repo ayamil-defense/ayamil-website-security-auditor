@@ -109,6 +109,99 @@ class AnalysisTests(unittest.TestCase):
         self.assertNotIn("PRIVATE FAILURE",report_json(r))
 
 
+class MarkupCoverageTests(unittest.TestCase):
+    labels={"Mixed content references","Form destinations","Third-party script integrity",
+            "Iframe restrictions","Public source-map indicators","Service worker indicators",
+            "Cross-window messaging","Client configuration indicators"}
+
+    @staticmethod
+    def page(body, headers=None):
+        return Page("https://example.com/",200,headers or [("Content-Type","text/html"),
+            ("Strict-Transport-Security","max-age=31536000")],body,"TLSv1.3",50,True,"2026-12-31")
+
+    def check_incomplete(self,page):
+        rows,links=audit(page,"Document 01")
+        by={f.check:f for f in rows}
+        self.assertEqual(by["Markup coverage"].state,"Not verified")
+        self.assertEqual(by["TLS"].state,"Observed")
+        for label in self.labels:
+            self.assertEqual(by[label].state,"Not verified",label)
+        self.assertEqual(links,[])
+        return rows
+
+    def test_decode_failure_is_not_absence(self):
+        rows=self.check_incomplete(self.page(b'<a href="/about">A</a>\xff'))
+        self.assertNotIn("/about",str(rows))
+        self.assertNotIn("No inline messaging",str(rows))
+
+    def test_unsupported_conflicting_malformed_charset(self):
+        for header in (
+            'text/html; charset=PRIVATE_CHARSET',
+            'text/html; charset=utf-8; charset=windows-1252',
+            'text/html; charset=',
+            'text/html; charset="utf-8',
+        ):
+            with self.subTest(header=header):
+                rows=self.check_incomplete(self.page(b'<html><a href="/about">A</a></html>',[("Content-Type",header)]))
+                self.assertNotIn("PRIVATE_CHARSET",str(rows))
+
+    def test_duplicate_conflicting_headers(self):
+        self.check_incomplete(self.page(b"<html></html>",[
+            ("Content-Type","text/html; charset=utf-8"),
+            ("Content-Type","text/html; charset=windows-1252")]))
+
+    def test_utf8_bom_and_valid_non_ascii(self):
+        body="\ufeff<html>café <img src='http://example.com/test'></html>".encode("utf-8")
+        rows,links=audit(self.page(body),"Document 01")
+        self.assertNotIn("Markup coverage",{f.check for f in rows})
+        self.assertEqual(next(f for f in rows if f.check=="Mixed content references").state,"Review")
+
+    def test_supported_western_declaration(self):
+        body="<html>café<img src='http://example.com/test'></html>".encode("cp1252")
+        rows,_=audit(self.page(body,[("Content-Type",'text/html; charset="windows-1252"')]),"Document 01")
+        self.assertEqual(next(f for f in rows if f.check=="Mixed content references").state,"Review")
+
+    def test_bom_conflict_and_nul(self):
+        self.check_incomplete(self.page(b"\xef\xbb\xbf<html></html>",[("Content-Type","text/html; charset=windows-1252")]))
+        self.check_incomplete(self.page(b"<html>\x00</html>"))
+
+    def test_parser_failure_discards_partial_links(self):
+        self.check_incomplete(self.page(b'<a href="/about">A</a><form action="https://[bad">'))
+        self.check_incomplete(self.page(b'<a href="/about">A</a><script>window.postMessage;'))
+
+    def test_header_map_indicator_retained_redacted(self):
+        rows,_=audit(self.page(b"\xff",[("SourceMap","PRIVATE_TARGET"),("Content-Type","text/html")]),"Document 01")
+        by={f.check:f for f in rows}
+        self.assertEqual(by["Public source-map indicators"].state,"Review")
+        self.assertEqual(by["Client configuration indicators"].state,"Not verified")
+        self.assertNotIn("PRIVATE_TARGET",str(rows))
+
+    def test_report_marks_partial_and_does_not_follow_links(self):
+        got=[]
+        test=self
+        class MockReader:
+            def __init__(self,stop):pass
+            def read(self,url,expected):
+                got.append(url)
+                return test.page(b'<a href="/about">A</a>\xff')
+        r=run_review("https://example.com",demo=False,authorized=True,reader_factory=MockReader)
+        self.assertEqual(got,["https://example.com/"])
+        self.assertEqual(r["status"],"partial")
+        self.assertTrue(r["documents"][0]["complete"])
+        self.assertFalse(r["documents"][0]["markup_complete"])
+        self.assertIsNotNone(r["documents"][0]["sha256"])
+        self.assertNotIn("No exposure observed",r["exposure_statement"])
+        self.assertNotIn("/about",report_json(r))
+        self.assertIn("markup_complete",report_html(r))
+        with self.assertRaises(ValueError):compare(r,r)
+
+    def test_fixture_complete_preserves_counts(self):
+        r=run_review()
+        self.assertEqual(r["status"],"complete")
+        self.assertEqual(len(r["findings"]),53)
+        self.assertTrue(all(p["markup_complete"] for p in r["documents"]))
+        self.assertEqual(compare(r,r)["changed"],[])
+
 class ReaderTransportTests(unittest.TestCase):
     class FakeSock:
         def version(self):return "TLSv1.3"
