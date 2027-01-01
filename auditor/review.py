@@ -320,13 +320,74 @@ def report_html(report: dict) -> str:
         "body{font:15px system-ui;background:#05090e;color:#e8f0f5;margin:32px}h1,h2{color:#27e8d5}table{border-collapse:collapse;width:100%}td,th{padding:9px;border:1px solid #485764;text-align:left;vertical-align:top}li{overflow-wrap:anywhere}"
         "</style><h1>Website posture review</h1><p>"+e(report["origin"])+" · "+e(report["mode"])+" · "+e(report["status"])+"</p><p>"+e(report["started"])+" to "+e(report["finished"])+"</p><p>"+e(report["exposure_statement"])+"</p><h2>Evidence</h2><table><thead><tr><th>Document</th><th>Check</th><th>State</th><th>Confidence</th><th>Evidence</th><th>Remediation</th></tr></thead><tbody>"+rows+"</tbody></table><h2>Document evidence hashes</h2><ul>"+docs+"</ul><h2>Coverage and limitations</h2><ul>"+limits+"</ul></html>")
 
+# Imported report labels are untrusted. Only the fixed local review vocabulary is
+# allowed in the comparison output; arbitrary evidence text stays in the input.
+CHECK_LABELS = frozenset((
+    "Response coverage", "Markup coverage", "Redirect handling", "TLS",
+    "Certificate lifetime", "CSP enforcement", "CSP script policy",
+    "CSP framing", "CSP object-src", "CSP base-uri", "CSP form-action",
+    "HSTS", "MIME sniffing", "Referrer privacy", "Feature permissions",
+    "Opener isolation", "Embedder isolation", "Resource policy",
+    "Framing controls", "Cookie attributes", "Observed CORS",
+    "Response cache policy", "Public technology metadata",
+    "Mixed content references", "Form destinations", "Third-party script integrity",
+    "Iframe restrictions", "Public source-map indicators", "Service worker indicators",
+    "Cross-window messaging", "Client configuration indicators", "Cross-page consistency",
+))
+STATES = frozenset(("Observed", "Review", "Not verified"))
+
 def compare(old: dict,new: dict) -> dict:
-    # Document IDs are ordinal. Avoid false claims of route identity. Compare aggregate checks.
-    if old.get("schema")!=1 or new.get("schema")!=1 or old.get("origin")!=new.get("origin") or old.get("mode")!=new.get("mode"):
-        raise ValueError("Reports need the same schema, origin and review mode.")
-    if old.get("status")!="complete" or new.get("status")!="complete":
-        raise ValueError("Compare only complete reports.")
+    # Aggregate only; ordinal document IDs cannot imply route identity.
     def counts(r):
-        return Counter((x["check"],x["state"]) for x in r["findings"] if isinstance(x,dict))
+        if not isinstance(r,dict) or type(r.get("schema")) is not int or r["schema"]!=1:
+            raise ValueError("Unsupported report schema.")
+        if r.get("status")!="complete":
+            raise ValueError("Compare only complete reports.")
+        docs=r.get("documents")
+        if not isinstance(docs,list) or not 1<=len(docs)<=MAX_PAGES:
+            raise ValueError("Invalid document coverage.")
+        ids=set()
+        for i,d in enumerate(docs,1):
+            expected=f"Document {i:02}"
+            if (not isinstance(d,dict) or d.get("id")!=expected or
+                d.get("complete") is not True or d.get("http_status")!=200 or
+                d.get("markup_complete",True) is not True):
+                raise ValueError("Incomplete or invalid document coverage.")
+            ids.add(expected)
+        findings=r.get("findings")
+        if not isinstance(findings,list) or not findings or len(findings)>MAX_PAGES*len(CHECK_LABELS)+1:
+            raise ValueError("Invalid finding inventory.")
+        result=Counter()
+        seen=set()
+        covered=set()
+        for row in findings:
+            if not isinstance(row,dict):
+                raise ValueError("Invalid finding entry.")
+            page,check,state=(row.get(k) for k in ("page","check","state"))
+            if (not all(isinstance(x,str) for x in (page,check,state))
+                or check not in CHECK_LABELS or state not in STATES
+                or (page,check) in seen
+                or (page=="Sample" and check!="Cross-page consistency")
+                or (page!="Sample" and (page not in ids or check=="Cross-page consistency"))):
+                raise ValueError("Invalid finding vocabulary or identity.")
+            if page in ids:
+                if check in ("Response coverage","Markup coverage"):
+                    raise ValueError("Complete report has incomplete evidence.")
+                covered.add(page)
+            seen.add((page,check))
+            result[check,state]+=1
+        if covered!=ids:
+            raise ValueError("Missing document findings.")
+        summary=r.get("summary")
+        expected=Counter()
+        for (_,state),count in result.items():
+            expected[state]+=count
+        if (not isinstance(summary,dict) or any(type(v) is not int for v in summary.values())
+            or summary!=dict(expected)):
+            raise ValueError("Inconsistent finding summary.")
+        return result
     a,b=counts(old),counts(new)
-    return {"note":"Aggregate observed check-state counts; differing sampled documents can explain changes.","changed":[{"check":k[0],"state":k[1],"before":a[k],"after":b[k]} for k in sorted(a.keys()|b.keys()) if a[k]!=b[k]]}
+    if old.get("origin")!=new.get("origin") or old.get("mode")!=new.get("mode"):
+        raise ValueError("Reports need the same origin and review mode.")
+    return {"note":"Aggregate observed check-state counts; differing sampled documents can explain changes.",
+            "changed":[{"check":k[0],"state":k[1],"before":a[k],"after":b[k]} for k in sorted(a.keys()|b.keys()) if a[k]!=b[k]]}

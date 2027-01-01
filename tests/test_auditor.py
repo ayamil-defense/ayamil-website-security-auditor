@@ -84,6 +84,27 @@ class AnalysisTests(unittest.TestCase):
         self.assertNotIn("<script>alert(1)</script>",report_html(b))
         b["origin"]="https://other.example"
         with self.assertRaises(ValueError):compare(a,b)
+    def test_compare_rejects_unknown_labels(self):
+        a=run_review(); b=json.loads(report_json(a))
+        b["findings"][0]["check"]="private input"
+        with self.assertRaises(ValueError): compare(a,b)
+    def test_compare_rejects_duplicate_rows(self):
+        a=run_review(); b=json.loads(report_json(a))
+        row=b["findings"][0]; b["findings"].append(row.copy())
+        b["summary"][row["state"]]+=1
+        with self.assertRaises(ValueError): compare(a,b)
+    def test_compare_rejects_summary_mismatch(self):
+        a=run_review(); b=json.loads(report_json(a))
+        b["summary"]["Observed"]+=1
+        with self.assertRaises(ValueError): compare(a,b)
+    def test_compare_rejects_false_complete_document(self):
+        a=run_review(); b=json.loads(report_json(a))
+        b["documents"][0]["markup_complete"]=False
+        with self.assertRaises(ValueError): compare(a,b)
+    def test_compare_accepts_prior_document_schema(self):
+        a=run_review(); b=json.loads(report_json(a))
+        for document in b["documents"]: document.pop("markup_complete")
+        self.assertEqual(compare(a,b)["changed"],[])
     def test_cancel(self):
         stop=threading.Event();stop.set()
         a=run_review(stop=stop)

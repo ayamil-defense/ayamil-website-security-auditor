@@ -1,5 +1,5 @@
 # Ayamil Website Security Auditor
-**AYAMIL DEFENSE / LOCAL WEBSITE POSTURE CONSOLE** · v1.0.1
+**AYAMIL DEFENSE / LOCAL WEBSITE POSTURE CONSOLE** · v1.0.2
 
 A native Python desktop application for repeatable, evidence-led review of **your own or explicitly authorized public HTTPS site**. The V7-inspired four-pane interface brings the live event console, reviewed checks, command panel, remediation and coverage together with optional real CPU/RAM telemetry.
 
@@ -70,6 +70,11 @@ python -m tests.gui_smoke
 Unit tests and native GUI smoke tests use only synthetic fixtures or mocked readers, never real third-party websites. CI covers Windows and Linux with Python 3.11/3.13; GUI smoke runs on Linux virtual display.
 
 ## Changelog
+
+### v1.0.2
+
+- Reject inconsistent complete-report coverage, duplicate checks, unknown labels and inconsistent status totals during offline comparison. Untrusted imported text cannot become a comparison label. Older schema-1 reports without the markup completeness field remain supported.
+- Existing review workflow and GUI layout are unchanged.
 
 ### v1.0.1
 
