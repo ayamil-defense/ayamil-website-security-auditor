@@ -1,5 +1,6 @@
 from .review import run_review, report_json, report_html, compare
 from .scope import ScopeError
+from .report_io import load_report
 import argparse
 from pathlib import Path
 import json
@@ -20,10 +21,7 @@ def main():
             gui()
             return 0
         if args.compare:
-            items=[]
-            for path in args.compare:
-                if path.stat().st_size>2*1024*1024: raise ValueError("Report too large.")
-                items.append(json.loads(path.read_text(encoding="utf-8")))
+            items=[load_report(path) for path in args.compare]
             print(json.dumps(compare(*items),indent=2))
             return 0
         r=run_review(args.url or "",authorized=args.authorized,demo=args.url is None,progress=lambda m:print(m,file=sys.stderr))

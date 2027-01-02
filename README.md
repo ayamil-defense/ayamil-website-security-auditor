@@ -1,5 +1,5 @@
 # Ayamil Website Security Auditor
-**AYAMIL DEFENSE / LOCAL WEBSITE POSTURE CONSOLE** · v1.0.2
+**AYAMIL DEFENSE / LOCAL WEBSITE POSTURE CONSOLE** · v1.0.3
 
 A native Python desktop application for repeatable, evidence-led review of **your own or explicitly authorized public HTTPS site**. The V7-inspired four-pane interface brings the live event console, reviewed checks, command panel, remediation and coverage together with optional real CPU/RAM telemetry.
 
@@ -16,12 +16,12 @@ On Linux, install your distribution's Tkinter package if it is unavailable. On W
 
 - **Synthetic fixture** is the default, never makes a network request, and shows an illustrative report.
 - **Owned / authorized HTTPS website:** enter your public HTTPS document URL and explicitly confirm authorization. Start review, watch real progress, cancel if needed, then export redacted JSON or standalone HTML locally.
-- **Compare reports:** compares aggregate check-state counts across two completed reports from the same origin and review mode; differing document samples can account for changes.
+- **Compare reports:** compares aggregate check-state counts across two completed reports from the same origin and review mode; differing document samples can account for changes. Comparison validates the local report structure, not authenticity or prior actions.
 - F11 toggles fullscreen; Escape exits fullscreen. The console separators are draggable.
 
 ## Native Windows GUI screenshots
 
-Captured from the v1.0.0 working application using the built-in synthetic fixture, not a mockup. v1.0.1 retains the same interface and normal fixture counts. No real website was scanned.
+Captured from the v1.0.0 working application using the built-in synthetic fixture, not a mockup. v1.0.3 retains the same interface and normal fixture counts. No real website was scanned.
 
 ![Ready console](docs/screenshots/console-ready.png)
 
@@ -59,6 +59,8 @@ python -m auditor --json posture.json --html posture.html
 python -m auditor --compare previous.json posture.json
 python -m auditor --gui
 ```
+The comparison input is bounded to 2 MiB per file (UTF-8 JSON); duplicate object field names, non-finite numbers, invalid document metadata, incomplete check inventories and inconsistent sample counts are rejected. Schema-1 complete exports made before the markup completeness field was introduced remain eligible, if the other evidence fields are structurally valid. The report hashes describe complete sampled body bytes; comparison does not access or recompute those original documents and does not authenticate the supplied files.
+
 Fixture mode is default. For an owned/public explicitly authorized target only, `--url` and `--authorized` enable the bounded live review. Reports are never uploaded by this application.
 
 ## Verification
@@ -70,6 +72,12 @@ python -m tests.gui_smoke
 Unit tests and native GUI smoke tests use only synthetic fixtures or mocked readers, never real third-party websites. CI covers Windows and Linux with Python 3.11/3.13; GUI smoke runs on Linux virtual display.
 
 ## Changelog
+
+### v1.0.3
+
+- Share a bounded, strict local JSON loader between CLI and GUI comparison. Invalid UTF-8, oversized files, duplicate keys, non-finite numbers and ambiguous report objects are rejected without echoing imported text.
+- Require the complete baseline check inventory for each document, exactly one CSP inventory branch, the correct cross-page consistency row, well-formed SHA-256 and byte counts, and a known review mode/origin. Earlier schema-1 reports without markup completeness remain supported.
+- Comparisons are structural and aggregate-only, never evidence authentication or fresh website requests. Existing review workflow and GUI layout remain unchanged.
 
 ### v1.0.2
 

@@ -8,7 +8,7 @@ import json
 import re
 import threading
 from urllib.parse import urljoin, urlsplit
-from .scope import Page, Reader, ScopeError, Cancelled, canonical, origin, observed_link, now, MAX_PAGES
+from .scope import Page, Reader, ScopeError, Cancelled, canonical, origin, observed_link, now, MAX_PAGES, MAX_BYTES
 
 LIMITS = (
     "Backend source, database, authentication enforcement and authorization logic are not verified.",
@@ -336,6 +336,37 @@ CHECK_LABELS = frozenset((
 ))
 STATES = frozenset(("Observed", "Review", "Not verified"))
 
+# Every completely interpreted document emits these fixed, non-conditional
+# checks. The certificate row is optional when metadata is unavailable; CSP has
+# exactly one of two mutually exclusive inventory shapes. This is schema 1's
+# comparison contract, including previously exported reports without
+# markup_complete. It is structural validation, not proof of authenticity.
+CSP_POLICY_CHECKS = frozenset((
+    "CSP script policy", "CSP framing", "CSP object-src", "CSP base-uri",
+    "CSP form-action",
+))
+CSP_ABSENT_CHECKS = frozenset(("CSP enforcement",))
+REQUIRED_DOCUMENT_CHECKS = CHECK_LABELS - (
+    CSP_POLICY_CHECKS | CSP_ABSENT_CHECKS | frozenset((
+        "Response coverage", "Markup coverage", "Cross-page consistency",
+        "Certificate lifetime",
+    ))
+)
+
+
+def _validate_comparison_identity(report: dict) -> tuple[str, str]:
+    mode, target = report.get("mode"), report.get("origin")
+    if mode not in ("synthetic fixture", "authorized public HTTPS") or not isinstance(target, str):
+        raise ValueError("Unknown review identity.")
+    if mode == "synthetic fixture":
+        if target != "https://fixture.example":
+            raise ValueError("Invalid synthetic identity.")
+    else:
+        # Pure lexical validation only; no DNS lookup, read or target action.
+        if canonical(target) != target + "/" or origin(target) != target:
+            raise ValueError("Invalid review origin.")
+    return mode, target
+
 def compare(old: dict,new: dict) -> dict:
     # Aggregate only; ordinal document IDs cannot imply route identity.
     def counts(r):
@@ -343,23 +374,31 @@ def compare(old: dict,new: dict) -> dict:
             raise ValueError("Unsupported report schema.")
         if r.get("status")!="complete":
             raise ValueError("Compare only complete reports.")
+        identity = _validate_comparison_identity(r)
         docs=r.get("documents")
         if not isinstance(docs,list) or not 1<=len(docs)<=MAX_PAGES:
             raise ValueError("Invalid document coverage.")
+        if identity[0] == "synthetic fixture" and len(docs) != 2:
+            raise ValueError("Invalid synthetic coverage.")
         ids=set()
         for i,d in enumerate(docs,1):
             expected=f"Document {i:02}"
             if (not isinstance(d,dict) or d.get("id")!=expected or
-                d.get("complete") is not True or d.get("http_status")!=200 or
+                d.get("complete") is not True or
+                type(d.get("http_status")) is not int or d["http_status"]!=200 or
                 d.get("markup_complete",True) is not True):
                 raise ValueError("Incomplete or invalid document coverage.")
+            size, digest = d.get("body_bytes"), d.get("sha256")
+            if (type(size) is not int or not 0 <= size <= MAX_BYTES or
+                not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+                raise ValueError("Invalid document evidence metadata.")
             ids.add(expected)
         findings=r.get("findings")
         if not isinstance(findings,list) or not findings or len(findings)>MAX_PAGES*len(CHECK_LABELS)+1:
             raise ValueError("Invalid finding inventory.")
         result=Counter()
         seen=set()
-        covered=set()
+        inventory={pid: set() for pid in ids}
         for row in findings:
             if not isinstance(row,dict):
                 raise ValueError("Invalid finding entry.")
@@ -373,11 +412,17 @@ def compare(old: dict,new: dict) -> dict:
             if page in ids:
                 if check in ("Response coverage","Markup coverage"):
                     raise ValueError("Complete report has incomplete evidence.")
-                covered.add(page)
+                inventory[page].add(check)
             seen.add((page,check))
             result[check,state]+=1
-        if covered!=ids:
-            raise ValueError("Missing document findings.")
+        for labels in inventory.values():
+            if not REQUIRED_DOCUMENT_CHECKS.issubset(labels):
+                raise ValueError("Missing required document findings.")
+            actual_csp = labels & (CSP_POLICY_CHECKS | CSP_ABSENT_CHECKS)
+            if actual_csp not in (CSP_POLICY_CHECKS,CSP_ABSENT_CHECKS):
+                raise ValueError("Inconsistent CSP finding inventory.")
+        if (("Sample","Cross-page consistency") in seen) != (len(ids)>1):
+            raise ValueError("Inconsistent sample finding inventory.")
         summary=r.get("summary")
         expected=Counter()
         for (_,state),count in result.items():
@@ -389,5 +434,5 @@ def compare(old: dict,new: dict) -> dict:
     a,b=counts(old),counts(new)
     if old.get("origin")!=new.get("origin") or old.get("mode")!=new.get("mode"):
         raise ValueError("Reports need the same origin and review mode.")
-    return {"note":"Aggregate observed check-state counts; differing sampled documents can explain changes.",
+    return {"note":"Aggregate check-state counts from structurally validated reports; differing sampled documents can explain changes. This does not authenticate the imported evidence.",
             "changed":[{"check":k[0],"state":k[1],"before":a[k],"after":b[k]} for k in sorted(a.keys()|b.keys()) if a[k]!=b[k]]}

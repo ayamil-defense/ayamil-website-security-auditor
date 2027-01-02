@@ -1,7 +1,6 @@
 """Native V7-style console; no service port or external UI dependencies."""
 from __future__ import annotations
 from collections import deque
-import json
 from pathlib import Path
 import queue
 import threading
@@ -9,6 +8,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from .review import run_review, report_json, report_html, compare
 from .scope import ScopeError, canonical
+from .report_io import load_report
 from .telemetry import Monitor
 
 BG="#05090E"; PANEL="#131C26"; SIDE="#04080E"; TERM="#050910"
@@ -280,8 +280,7 @@ class Console(tk.Tk):
         files=filedialog.askopenfilenames(parent=self,title="Select previous and current JSON reports",filetypes=[("JSON","*.json")])
         if len(files)!=2:return
         try:
-            if any(Path(f).stat().st_size>2*1024*1024 for f in files):raise ValueError()
-            result=compare(*(json.loads(Path(f).read_text(encoding="utf-8")) for f in files))
+            result=compare(*(load_report(f) for f in files))
             self.clear(self.report_box)
             self.log(self.report_box,result["note"],"dim")
             for row in result["changed"]:
